@@ -1,4 +1,29 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # forge — conventions
+
+`gh`-compatible CLI for self-hosted Forgejo (click + httpx, Python ≥3.12). Specs and plans live in `docs/specs/` and `docs/plans/`. The `gh` → `forge` mapping is in `.github_compat_table.md`: update it whenever you add or change a subcommand.
+
+## Commands
+
+```bash
+pip install -e ".[dev]"                     # or: pipx install -e .  (installs the `forge` entry point)
+ruff check src/ tests/                      # lint (CI runs this)
+pytest --cov=forge --cov-fail-under=85      # full suite + coverage gate (CI runs this, on py3.12 + 3.13)
+pytest tests/cli/test_pr.py::test_name -q   # single test
+forge --debug ...                           # or FORGE_DEBUG=1: HTTP logging + tracebacks
+```
+
+CI is `.forgejo/workflows/test.yml`.
+
+## Architecture
+
+- `cli/main.py` defines the root group and registers every noun group (`auth`, `pr`, `issue`, `label`, `run`, `release`) with `add_command`. Subcommand modules never import `main.py`.
+- `_ForgeGroup.invoke` catches every `ForgeError` once, prints `forge: <label> (N): msg`, and exits with the error's `code`. Subcommands raise typed errors and never call `sys.exit` themselves.
+- Library side (no click): `client.py` (`ForgejoClient`, token discovery, `paginate`), `repo.py` (`resolve_repo`), `translate.py` (Forgejo JSON → gh JSON), `errors.py`, `logs.py` (docker-exec log reads), `release_notes.py`.
+- Global flags `--token/--host/-R/--debug` are stored on `ctx.obj`. `cli/_common.py` turns them into a client plus a `RepoSpec`.
 
 ## Known v0.2 limitations
 
@@ -13,7 +38,9 @@
 
 `src/forge/cli/*.py` may import from `client.py`, `translate.py`, `repo.py`, `errors.py`. **The reverse is forbidden.**
 
-This is the seam that lets `forgejo_client/` be extracted as a separate library later without code changes. When/if a second consumer (e.g., agent-runner, storyteller) needs programmatic access to Forgejo, the extraction is mechanical: move the four files to a new package, update one import line in each `cli/*.py` module.
+The same rule covers `logs.py` and `release_notes.py`. Neither may import from `cli/`.
+
+This is the seam that lets `forgejo_client/` be extracted as a separate library later without code changes. When/if a second consumer (e.g., agent-runner, storyteller) needs programmatic access to Forgejo, the extraction is mechanical: move the library-side files to a new package, update one import line in each `cli/*.py` module.
 
 ## Translation tables
 
@@ -100,7 +127,7 @@ To add a new error category, inherit directly from `ForgeError`, never from a si
 
 ## Tests
 
-Three rings: pure unit (no HTTP), mocked HTTP (`httpx.MockTransport` via the `mock_transport` fixture in `conftest.py`), opt-in live tests (`tests/live/`, gated by `FORGE_LIVE_TESTS=1`). CI runs the first two. The fixture-capture script is deferred to v0.3.
+Two rings exist: pure unit (no HTTP) and mocked HTTP (`httpx.MockTransport` via the `mock_transport` fixture in `conftest.py`, with handlers assigned to `mock_transport.handler`). CLI tests sit in `tests/cli/` and drive commands through click's `CliRunner`. Fixtures come in pairs under `tests/fixtures/forgejo/` and `tests/fixtures/gh/`. A third ring, opt-in live tests in `tests/live/` gated by `FORGE_LIVE_TESTS=1`, was planned but does not exist yet. The fixture-capture script is deferred to v0.3.
 
 The `env_no_token` fixture strips token-related env vars AND redirects `DEFAULT_SECRETS_PATH` to a non-existent tmp path, ensuring negative tests are hermetic.
 

@@ -29,7 +29,7 @@ forge issue create -R user/repo --title "..." --body "..." --label bug
 
 **Instance URL:** `--host <url>` → `FORGEJO_HOST` env → default.
 
-**Repo resolution:** `-R owner/repo` → `git remote -v` (origin must point at the configured Forgejo) → `FORGEJO_DEFAULT_REPO` env.
+**Repo resolution:** `-R owner/repo` → `FORGEJO_DEFAULT_REPO` env → `git remote -v` (origin must point at the configured Forgejo). Same order as gh's `-R` → `GH_REPO` → remote. If you export `FORGEJO_DEFAULT_REPO` in your shell profile, it pins that repo for every checkout.
 
 ## Subcommands (v0.2)
 
