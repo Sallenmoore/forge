@@ -71,6 +71,7 @@ def test_debug_flag_threads_through_to_client(capsys, monkeypatch):
                 "draft": False, "user": {"login": "u"},
                 "head": {"ref": "h", "sha": "s"}, "base": {"ref": "b"},
                 "created_at": "t", "html_url": "u", "labels": [],
+                "body": "", "updated_at": "t", "merged_at": None, "merge_commit_sha": None,
             })
         return httpx.MockTransport(dispatch)
 

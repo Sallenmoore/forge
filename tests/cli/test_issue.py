@@ -392,3 +392,63 @@ def test_issue_list_limit_counts_rows_after_filtering(mock_transport, monkeypatc
     result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--label", "bug",
                                        "--limit", "5", "--json", "number"])
     assert [row["number"] for row in json.loads(result.output)] == [10, 20, 30, 40, 50]
+
+
+def test_issue_reopen_patches_state_open(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    captured = {}
+    def handler(r):
+        captured.update(method=r.method, path=r.url.path, body=json.loads(r.content))
+        return httpx.Response(201, json={"state": "open"})
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["issue", "reopen", "42", "-R", "o/r"])
+    assert result.exit_code == 0, result.output
+    assert (captured["method"], captured["path"]) == ("PATCH", "/api/v1/repos/o/r/issues/42")
+    assert captured["body"] == {"state": "open"}
+    assert "Reopened issue #42" in result.output
+
+
+# --- #20: --jq ----------------------------------------------------------------
+
+def test_jq_filters_json_output_raw(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    mock_transport.handler = lambda r: _paged(r, [_issue(1), _issue(2)])
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--json", "number,title",
+                                       "--jq", ".[] | .title"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "issue 1\nissue 2\n"
+
+
+def test_jq_on_a_single_object(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    mock_transport.handler = lambda r: httpx.Response(200, json=_issue(7))
+    result = CliRunner().invoke(cli, ["issue", "view", "7", "-R", "o/r", "--json", "number",
+                                       "-q", ".number"])
+    assert result.output == "7\n"
+
+
+def test_jq_without_json_is_a_usage_error(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    mock_transport.handler = lambda r: _paged(r, [_issue(1)])
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--jq", ".[]"])
+    assert result.exit_code == 2
+    assert "--jq requires --json" in result.output
+
+
+def test_jq_bad_expression_exits_1_like_gh(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    mock_transport.handler = lambda r: _paged(r, [_issue(1)])
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--json", "number",
+                                       "--jq", ".[] |"])
+    assert result.exit_code == 1
+    assert "--jq" in result.output
+
+
+def test_jq_missing_binary_exits_1(mock_transport, monkeypatch, tmp_path):
+    _patch_client(monkeypatch, mock_transport)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    mock_transport.handler = lambda r: _paged(r, [_issue(1)])
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--json", "number",
+                                       "--jq", ".[]"])
+    assert result.exit_code == 1
+    assert "jq" in result.output and "PATH" in result.output

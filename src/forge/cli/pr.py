@@ -1,21 +1,23 @@
 # src/forge/cli/pr.py
-import json as json_module
 import os
 
 import click
 
 from forge.cli._common import (
     body_file_option,
-    filter_json,
+    emit_json,
     has_labels,
+    jq_option,
     label_filter_option,
     limit_option,
     list_rows,
     read_body,
+    requested_fields,
+    resolve_label_ids,
 )
 from forge.cli._common import resolve as _resolve
 from forge.errors import UsageError
-from forge.translate import pr_to_gh
+from forge.translate import pr_to_gh, status_context_to_gh
 
 
 @click.group()
@@ -28,12 +30,13 @@ def pr():
 @click.option("--state", type=click.Choice(["open", "closed", "all"]), default="open")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated gh-shape fields to emit as JSON")
+@jq_option
 @limit_option
 @label_filter_option
 @click.option("-B", "--base", default=None, help="Only PRs into this base branch")
 @click.option("-H", "--head", default=None, help="Only PRs from this head branch")
 @click.pass_context
-def pr_list(ctx, repo, state, json_fields, limit, labels, base, head):
+def pr_list(ctx, repo, state, json_fields, jq_expr, limit, labels, base, head):
     """List PRs on the resolved repo."""
     def keep(r):
         return (has_labels(r, labels)
@@ -47,10 +50,10 @@ def pr_list(ctx, repo, state, json_fields, limit, labels, base, head):
         # took 6 s. Measured on 14.0.5, 2026-12-05.
         rows = list_rows(client, f"/repos/{spec.owner}/{spec.repo}/pulls",
                          {"state": state}, pr_to_gh, limit=limit, keep=keep, page_size=20)
+        _add_check_rollup(client, spec, rows, json_fields)
     finally:
         client.close()
-    if json_fields:
-        click.echo(json_module.dumps(filter_json(rows, json_fields, "pr")))
+    if emit_json(rows, json_fields, "pr_cmd", jq_expr):
         return
     for r in rows:
         click.echo("\t".join([
@@ -63,23 +66,34 @@ def pr_list(ctx, repo, state, json_fields, limit, labels, base, head):
 @click.option("-R", "repo", default=None, help="owner/repo override")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated gh-shape fields to emit as JSON")
+@jq_option
 @click.pass_context
-def pr_view(ctx, number, repo, json_fields):
+def pr_view(ctx, number, repo, json_fields, jq_expr):
     """Show details of a single PR."""
     client, spec = _resolve(ctx, repo_override=repo)
     try:
-        raw = client.get(f"/repos/{spec.owner}/{spec.repo}/pulls/{number}")
+        translated = pr_to_gh(client.get(f"/repos/{spec.owner}/{spec.repo}/pulls/{number}"))
+        _add_check_rollup(client, spec, [translated], json_fields)
     finally:
         client.close()
-    translated = pr_to_gh(raw)
-    if json_fields:
-        click.echo(json_module.dumps(filter_json([translated], json_fields, "pr")[0]))
+    if emit_json(translated, json_fields, "pr_cmd", jq_expr):
         return
     click.echo(f"#{translated['number']} {translated['title']}")
     click.echo(f"State:   {translated['state']}")
     click.echo(f"Branch:  {translated['headRefName']} -> {translated['baseRefName']}")
     click.echo(f"Author:  {translated['author']['login']}")
     click.echo(f"URL:     {translated['url']}")
+
+
+def _add_check_rollup(client, spec, rows: list[dict], json_fields: str | None) -> None:
+    """Fill `statusCheckRollup` from each head commit's status, only if --json asks."""
+    if json_fields is None or "statusCheckRollup" not in requested_fields(json_fields):
+        return
+    for row in rows:
+        status = client.get(
+            f"/repos/{spec.owner}/{spec.repo}/commits/{row['headRefOid']}/status")
+        row["statusCheckRollup"] = [status_context_to_gh(s)
+                                    for s in status.get("statuses") or []]
 
 
 @pr.command("create")
@@ -89,16 +103,18 @@ def pr_view(ctx, number, repo, json_fields):
 @body_file_option
 @click.option("--base", required=True)
 @click.option("--head", required=True)
+@click.option("-l", "--label", "labels", multiple=True, help="Label name to add (repeatable)")
 @click.pass_context
-def pr_create(ctx, repo, title, body, body_file, base, head):
+def pr_create(ctx, repo, title, body, body_file, base, head, labels):
     """Open a new PR."""
     body = read_body(body, body_file) or ""
+    payload = {"title": title, "body": body, "base": base, "head": head}
     client, spec = _resolve(ctx, repo_override=repo)
     try:
-        resp = client.post(
-            f"/repos/{spec.owner}/{spec.repo}/pulls",
-            json={"title": title, "body": body, "base": base, "head": head},
-        )
+        if labels:
+            # Resolved first, so an unknown name fails before any PR exists.
+            payload["labels"] = resolve_label_ids(client, spec, labels)
+        resp = client.post(f"/repos/{spec.owner}/{spec.repo}/pulls", json=payload)
     finally:
         client.close()
     click.echo(resp["html_url"])
@@ -110,20 +126,21 @@ def pr_create(ctx, repo, title, body, body_file, base, head):
 @click.option("--squash", "method", flag_value="squash")
 @click.option("--rebase", "method", flag_value="rebase")
 @click.option("--merge", "method", flag_value="merge", default=True)
+@click.option("-d", "--delete-branch", is_flag=True, help="Delete the head branch after merging")
 @click.pass_context
-def pr_merge(ctx, number, repo, method):
+def pr_merge(ctx, number, repo, method, delete_branch):
     """Merge a PR (uses Forgejo's capital-D `Do` field)."""
     # Click 8.3 does not honor default=True across a group of options that
     # share one name: --squash comes first in .params with an UNSET default
     # and wins, so an invocation with no method flag arrives here as None and
     # would POST {"Do": null}. Normalize rather than reshape the CLI surface.
     method = method or "merge"
+    payload = {"Do": method}
+    if delete_branch:
+        payload["delete_branch_after_merge"] = True
     client, spec = _resolve(ctx, repo_override=repo)
     try:
-        client.post(
-            f"/repos/{spec.owner}/{spec.repo}/pulls/{number}/merge",
-            json={"Do": method},
-        )
+        client.post(f"/repos/{spec.owner}/{spec.repo}/pulls/{number}/merge", json=payload)
     finally:
         client.close()
     click.echo(f"PR #{number} merged ({method})")

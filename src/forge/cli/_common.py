@@ -10,7 +10,9 @@ Imports only from the library layer (client/repo/errors/translate), preserving t
 dependency direction that keeps that layer extractable.
 """
 import itertools
+import json
 import os
+import subprocess
 
 import click
 
@@ -21,7 +23,7 @@ from forge.client import (
     normalize_host,
     read_secrets,
 )
-from forge.errors import UsageError
+from forge.errors import ForgeError, UsageError
 from forge.repo import resolve_repo
 from forge.translate import JSON_FIELD_NAMES
 
@@ -134,3 +136,47 @@ def filter_json(rows: list[dict], fields_str: str, registry: str) -> list[dict]:
         if f not in known:
             raise UsageError(f"unknown field: {f} — available: {','.join(known)}")
     return [{f: row[f] for f in requested} for row in rows]
+
+
+jq_option = click.option(
+    "-q", "--jq", "jq_expr", default=None,
+    help="Filter --json output with a jq expression (needs jq on PATH)",
+)
+
+
+def emit_json(data, fields_str: str | None, registry: str, jq_expr: str | None = None) -> bool:
+    """Print `data` projected onto the `--json` fields, through `--jq` if given.
+
+    `data` is a list of gh-shape rows, or one row (printed as an object).
+    Returns False when no --json was asked for, so the caller prints its table.
+    """
+    if fields_str is None:
+        if jq_expr is not None:
+            raise UsageError("--jq requires --json")
+        return False
+    single = isinstance(data, dict)
+    rows = filter_json([data] if single else data, fields_str, registry)
+    text = json.dumps(rows[0] if single else rows)
+    if jq_expr is None:
+        click.echo(text)
+        return True
+    # gh's --jq prints strings raw, which is jq -r.
+    try:
+        proc = subprocess.run(["jq", "-r", jq_expr], input=text,
+                              capture_output=True, text=True)
+    except FileNotFoundError:
+        raise ForgeError("--jq needs the jq binary on PATH") from None
+    if proc.returncode != 0:
+        raise ForgeError(f"--jq: {proc.stderr.strip()}")  # gh exits 1 here too
+    click.echo(proc.stdout, nl=False)
+    return True
+
+
+def resolve_label_ids(client: ForgejoClient, spec, names: tuple[str, ...]) -> list[int]:
+    """Label names to the integer IDs Forgejo's write endpoints want."""
+    by_name = {lbl["name"]: lbl["id"]
+               for lbl in client.paginate(f"/repos/{spec.owner}/{spec.repo}/labels")}
+    missing = [name for name in names if name not in by_name]
+    if missing:
+        raise UsageError(f"label '{missing[0]}' not found in {spec}")
+    return [by_name[name] for name in names]
