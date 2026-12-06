@@ -587,3 +587,89 @@ def test_pr_list_filters_by_base_head_and_label(mock_transport, monkeypatch):
     assert numbers("--head", "release/v1") == [2]
     assert numbers("--label", "release") == [3, 4]
     assert numbers("--base", "main", "--label", "release") == [3]
+
+
+# --- #20: pr create --label, pr merge --delete-branch, statusCheckRollup, --jq --
+
+def test_pr_create_with_labels_sends_label_ids(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    posted = {}
+    def handler(r):
+        if r.url.path.endswith("/labels"):
+            return _paged(r, [{"id": 3, "name": "bug"}, {"id": 9, "name": "release"}])
+        posted.update(json.loads(r.content))
+        return httpx.Response(201, json={"html_url": "https://f.test/o/r/pulls/8"})
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["pr", "create", "-R", "o/r", "--base", "main",
+                                       "--head", "x", "--title", "t",
+                                       "--label", "release", "--label", "bug"])
+    assert result.exit_code == 0, result.output
+    assert posted["labels"] == [9, 3]
+
+
+def test_pr_create_unknown_label_opens_nothing(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    methods = []
+    def handler(r):
+        methods.append(r.method)
+        return _paged(r, [{"id": 3, "name": "bug"}])
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["pr", "create", "-R", "o/r", "--base", "main",
+                                       "--head", "x", "--title", "t", "--label", "nope"])
+    assert result.exit_code == 2
+    assert "nope" in result.output
+    assert "POST" not in methods
+
+
+def test_pr_merge_delete_branch(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    captured = {}
+    def handler(r):
+        captured["body"] = json.loads(r.content)
+        return httpx.Response(200, json={})
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["pr", "merge", "7", "-R", "o/r", "--delete-branch"])
+    assert result.exit_code == 0, result.output
+    assert captured["body"] == {"Do": "merge", "delete_branch_after_merge": True}
+
+
+def test_pr_view_status_check_rollup(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    def handler(r):
+        if r.url.path.endswith("/commits/abc1234/status"):
+            return httpx.Response(200, json={"state": "failure", "statuses": [
+                {"status": "failure", "context": "test", "target_url": "u",
+                 "description": "d", "created_at": "t0"}]})
+        return httpx.Response(200, json=_pr(7) | {"head": {"ref": "x", "sha": "abc1234"}})
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["pr", "view", "7", "-R", "o/r",
+                                       "--json", "number,statusCheckRollup"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"number": 7, "statusCheckRollup": [
+        {"__typename": "StatusContext", "context": "test", "state": "FAILURE",
+         "targetUrl": "u", "description": "d", "startedAt": "t0"}]}
+
+
+def test_pr_list_status_rollup_only_fetched_when_asked(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    paths = []
+    def handler(r):
+        paths.append(r.url.path)
+        if "/commits/" in r.url.path:
+            return httpx.Response(200, json={"state": "success", "statuses": None})
+        return _paged(r, [_pr(1), _pr(2)])
+    mock_transport.handler = handler
+    out = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--json", "number"]).output
+    assert not any("/commits/" in p for p in paths)
+    out = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r",
+                                    "--json", "number,statusCheckRollup"]).output
+    assert json.loads(out) == [{"number": 1, "statusCheckRollup": []},
+                               {"number": 2, "statusCheckRollup": []}]
+
+
+def test_jq_on_pr_list(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    mock_transport.handler = lambda r: _paged(r, [_pr(1), _pr(2)])
+    result = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--json", "number",
+                                       "--jq", "map(.number) | add"])
+    assert result.output == "3\n"

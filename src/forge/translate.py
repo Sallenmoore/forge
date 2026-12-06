@@ -19,6 +19,7 @@ def _pr_state(p: dict) -> str:
 PR_FIELDS: dict[str, str | Callable[[dict], Any]] = {
     "number":       "number",
     "title":        "title",
+    "body":         "body",
     "state":        _pr_state,
     "isDraft":      "draft",
     "author":       lambda p: {"login": p["user"]["login"]},
@@ -26,6 +27,10 @@ PR_FIELDS: dict[str, str | Callable[[dict], Any]] = {
     "headRefOid":   "head.sha",
     "baseRefName":  "base.ref",
     "createdAt":    "created_at",
+    "updatedAt":    "updated_at",
+    "mergedAt":     "merged_at",
+    "mergeCommit":  lambda p: ({"oid": p["merge_commit_sha"]}
+                               if p.get("merge_commit_sha") else None),
     "url":          "html_url",
     "labels":       lambda p: [{"name": lbl["name"], "color": lbl["color"]}
                                 for lbl in p.get("labels", [])],
@@ -51,6 +56,27 @@ JSON_FIELD_NAMES = {
 }
 
 
+# One commit status, from /commits/{sha}/status, in the shape gh gives a
+# StatusContext entry of `statusCheckRollup`.
+STATUS_CONTEXT_FIELDS: dict[str, str | Callable[[dict], Any]] = {
+    "__typename":  lambda s: "StatusContext",
+    "context":     "context",
+    "state":       lambda s: s["status"].upper(),
+    "targetUrl":   "target_url",
+    "description": "description",
+    "startedAt":   "created_at",
+}
+
+
+def status_context_to_gh(forgejo_status: dict) -> dict:
+    return _translate(forgejo_status, STATUS_CONTEXT_FIELDS)
+
+
+# `statusCheckRollup` needs one more request per PR (the head commit's status),
+# so `pr list` / `pr view` fetch it only when --json asks for it.
+JSON_FIELD_NAMES["pr_cmd"] = (*JSON_FIELD_NAMES["pr"], "statusCheckRollup")
+
+
 ISSUE_FIELDS: dict[str, str | Callable[[dict], Any]] = {
     "number":     "number",
     "title":      "title",
@@ -58,6 +84,7 @@ ISSUE_FIELDS: dict[str, str | Callable[[dict], Any]] = {
     "state":      lambda p: p["state"].upper(),
     "author":     lambda p: {"login": p["user"]["login"]},
     "createdAt":  "created_at",
+    "updatedAt":  "updated_at",
     "url":        "html_url",
     "labels":     lambda p: [{"name": lbl["name"], "color": lbl["color"]}
                               for lbl in p.get("labels", [])],

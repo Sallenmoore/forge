@@ -27,6 +27,7 @@ def test_merged_pr_state_is_MERGED():
         "head": {"ref": "a", "sha": "1"}, "base": {"ref": "b", "sha": "2"},
         "number": 1, "title": "t", "draft": False,
         "created_at": "2026-01-01T00:00:00Z", "html_url": "", "labels": [],
+        "body": "", "updated_at": None, "merged_at": None, "merge_commit_sha": None,
     }
     assert pr_to_gh(forgejo_pr)["state"] == "MERGED"
 
@@ -119,3 +120,28 @@ def test_label_translation_matches_gh_fixture():
     expected = json.loads((FIXTURES / "gh" / "label.json").read_text())
     assert label_to_gh(forgejo_label) == expected
     assert JSON_FIELD_NAMES["label"] == tuple(LABEL_FIELDS.keys())
+
+
+def test_merged_pr_carries_merge_commit_and_time():
+    forgejo_pr = json.loads((FIXTURES / "forgejo" / "pr.json").read_text())
+    forgejo_pr.update(merged=True, state="closed", merged_at="2026-05-28T08:00:00Z",
+                      merge_commit_sha="deadbeef")
+    gh = pr_to_gh(forgejo_pr)
+    assert gh["mergedAt"] == "2026-05-28T08:00:00Z"
+    assert gh["mergeCommit"] == {"oid": "deadbeef"}
+
+
+def test_status_context_translation():
+    from forge.translate import status_context_to_gh
+
+    forgejo_status = {"id": 1, "status": "failure", "context": "test / test (3.12)",
+                      "target_url": "https://ci.test/runs/9", "description": "Failing",
+                      "created_at": "2026-05-28T08:00:00Z", "updated_at": "2026-05-28T08:01:00Z"}
+    assert status_context_to_gh(forgejo_status) == {
+        "__typename": "StatusContext",
+        "context": "test / test (3.12)",
+        "state": "FAILURE",
+        "targetUrl": "https://ci.test/runs/9",
+        "description": "Failing",
+        "startedAt": "2026-05-28T08:00:00Z",
+    }

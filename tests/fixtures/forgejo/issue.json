@@ -3,8 +3,16 @@
   "title": "Something broke",
   "body": "Steps to reproduce: ...",
   "state": "open",
-  "user": { "login": "samoore" },
+  "user": {
+    "login": "samoore"
+  },
   "created_at": "2026-05-26T13:00:00Z",
+  "updated_at": "2026-05-27T10:00:00Z",
   "html_url": "https://git.stevenamoore.dev/samoore/storyteller/issues/42",
-  "labels": [{ "name": "bug", "color": "d73a4a" }]
+  "labels": [
+    {
+      "name": "bug",
+      "color": "d73a4a"
+    }
+  ]
 }

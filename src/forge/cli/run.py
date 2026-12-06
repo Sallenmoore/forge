@@ -1,10 +1,9 @@
 # src/forge/cli/run.py
-import json as json_module
 import os
 
 import click
 
-from forge.cli._common import filter_json, resolve_spec, resolved_host
+from forge.cli._common import emit_json, jq_option, resolve_spec, resolved_host
 from forge.cli._common import resolve as _resolve
 from forge.errors import ForgeError, NotFoundError
 from forge.translate import action_run_to_gh, run_to_gh
@@ -29,8 +28,9 @@ def run():
               help=f"Max runs to fetch (capped at {LIMIT_MAX})")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated fields to emit as JSON")
+@jq_option
 @click.pass_context
-def run_list(ctx, repo, branch, status, workflow, limit, json_fields):
+def run_list(ctx, repo, branch, status, workflow, limit, json_fields, jq_expr):
     """List recent workflow runs."""
     limit = max(1, min(limit, LIMIT_MAX))
     client, spec = _resolve(ctx, repo_override=repo)
@@ -49,8 +49,7 @@ def run_list(ctx, repo, branch, status, workflow, limit, json_fields):
     if workflow is not None:
         runs = [r for r in runs if r.get("workflow_id") == workflow]
     rows = [run_to_gh(r) for r in runs]
-    if json_fields:
-        click.echo(json_module.dumps(filter_json(rows, json_fields, "run")))
+    if emit_json(rows, json_fields, "run", jq_expr):
         return
     # Table output: ID, RUN, STATUS, WORKFLOW, BRANCH, EVENT, TITLE
     for r in rows:
@@ -90,8 +89,9 @@ def run_log(ctx, task_id, repo, container):
 @click.option("-R", "repo", default=None, help="owner/repo override")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated fields to emit as JSON")
+@jq_option
 @click.pass_context
-def run_view(ctx, run_number, repo, json_fields):
+def run_view(ctx, run_number, repo, json_fields, jq_expr):
     """Show one workflow run by its run number (as in the web URL).
 
     /actions/runs/{id} wants Forgejo's global run id, which nothing user-facing
@@ -109,8 +109,7 @@ def run_view(ctx, run_number, repo, json_fields):
     if not runs:
         raise NotFoundError(f"no run #{run_number} in {spec}")
     r = action_run_to_gh(runs[0])
-    if json_fields:
-        click.echo(json_module.dumps(filter_json([r], json_fields, "action_run")[0]))
+    if emit_json(r, json_fields, "action_run", jq_expr):
         return
     click.echo(f"#{r['runNumber']} {r['displayTitle']}")
     click.echo(f"Status:   {r['status']}")
