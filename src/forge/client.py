@@ -7,24 +7,64 @@ from pathlib import Path
 
 import httpx
 
-from forge.errors import AuthError, ForgeError, NotFoundError, ServerError, ValidationError
+from forge.errors import (
+    AuthError,
+    ForgeError,
+    NotFoundError,
+    ServerError,
+    UsageError,
+    ValidationError,
+)
 
 DEFAULT_HOST = "https://forgejo.bu-its.binghamton.edu"
 DEFAULT_SECRETS_PATH = Path.home() / ".secrets" / "forgejo.env"
 
 
-def discover_token(*, explicit: str | None, secrets_path: Path | None) -> str:
+def read_secrets(path: Path | None = None) -> dict[str, str]:
+    """`KEY=VALUE` lines of the secrets file, quotes stripped; {} if it's absent."""
+    path = path if path is not None else DEFAULT_SECRETS_PATH
+    if not path.is_file():
+        return {}
+    pairs = (re.match(r"\s*(\w+)\s*=\s*(\S+)", line) for line in path.read_text().splitlines())
+    return {m.group(1): m.group(2).strip("'\"") for m in pairs if m}
+
+
+def normalize_host(url: str) -> str:
+    """A bare hostname gets https:// (httpx rejects scheme-less URLs, #14); a trailing / goes."""
+    url = url.rstrip("/")
+    scheme, sep, _ = url.partition("://")
+    if not sep:
+        return f"https://{url}"
+    if scheme not in ("http", "https"):
+        raise UsageError(f"host {url!r}: scheme must be http or https, not {scheme}")
+    return url
+
+
+def discover_token(*, explicit: str | None, secrets_path: Path | None,
+                   host: str | None = None, host_explicit: bool = False) -> str:
+    """The API token: --token, else FORGEJO_TOKEN, else the secrets file.
+
+    When the token comes from the secrets file and that file names a
+    FORGEJO_HOST, it is only sent to that host, unless the caller passed the
+    host explicitly (#19). Otherwise a shell missing its FORGEJO_HOST export
+    hands the home token to the default instance.
+    """
     if explicit is not None:
         return explicit
     env = os.environ.get("FORGEJO_TOKEN")
     if env:
         return env
     path = secrets_path if secrets_path is not None else DEFAULT_SECRETS_PATH
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            m = re.match(r"\s*FORGEJO_API_KEY\s*=\s*(\S+)", line)
-            if m:
-                return m.group(1).strip("'\"")
+    secrets = read_secrets(path)
+    if "FORGEJO_API_KEY" in secrets:
+        file_host = secrets.get("FORGEJO_HOST")
+        if (host and file_host and not host_explicit
+                and normalize_host(file_host) != normalize_host(host)):
+            raise AuthError(
+                f"the token in {path} is for {normalize_host(file_host)}, not {host}; "
+                "pass --host or --token to send a token there"
+            )
+        return secrets["FORGEJO_API_KEY"]
     raise AuthError(
         "no token found — pass --token, set FORGEJO_TOKEN, "
         "or put FORGEJO_API_KEY in ~/.secrets/forgejo.env"
@@ -45,7 +85,10 @@ def _raise_for_response(resp: httpx.Response) -> None:
     if code == 404:
         raise NotFoundError(msg)
     if code in (401, 403):
-        raise AuthError(msg)
+        # Name the instance: a token sent to the wrong host fails with an
+        # opaque "user does not exist" otherwise (#19).
+        url = resp.request.url
+        raise AuthError(f"{msg} (at {url.scheme}://{url.netloc.decode()})")
     if code == 422:
         raise ValidationError(msg)
     if 500 <= code < 600:

@@ -189,3 +189,81 @@ def test_client_debug_off_by_default_no_stderr_chatter(capsys, mock_transport):
     finally:
         c.close()
     assert capsys.readouterr().err == ""
+
+
+# --- #19: the secrets file can name the host its token belongs to -------------
+
+def _secrets(monkeypatch, tmp_path, text):
+    f = tmp_path / "forgejo.env"
+    f.write_text(text)
+    monkeypatch.setattr("forge.client.DEFAULT_SECRETS_PATH", f)
+    return f
+
+
+def test_resolved_host_falls_back_to_secrets_file_host(env_no_token, monkeypatch, tmp_path):
+    from forge.cli._common import resolved_host
+
+    _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST='git.home.test'\n")
+    assert resolved_host(None) == "https://git.home.test"
+
+
+def test_resolved_host_env_beats_secrets_file_host(env_no_token, monkeypatch, tmp_path):
+    from forge.cli._common import resolved_host
+
+    _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST=https://git.home.test\n")
+    monkeypatch.setenv("FORGEJO_HOST", "https://other.test")
+    assert resolved_host(None) == "https://other.test"
+
+
+def test_secrets_token_refused_for_a_host_the_file_does_not_name(env_no_token, monkeypatch,
+                                                                 tmp_path):
+    f = _secrets(monkeypatch, tmp_path,
+                 "FORGEJO_API_KEY=home-token\nFORGEJO_HOST=https://git.home.test\n")
+    with pytest.raises(AuthError) as exc_info:
+        discover_token(explicit=None, secrets_path=f, host="https://forgejo.work.test")
+    msg = str(exc_info.value)
+    assert "git.home.test" in msg and "forgejo.work.test" in msg
+    assert "home-token" not in msg
+
+
+def test_secrets_token_allowed_for_matching_host(env_no_token, monkeypatch, tmp_path):
+    f = _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST=git.home.test/\n")
+    assert discover_token(explicit=None, secrets_path=f, host="https://git.home.test") == "k"
+
+
+def test_secrets_token_allowed_when_host_passed_explicitly(env_no_token, monkeypatch, tmp_path):
+    f = _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST=https://git.home.test\n")
+    assert discover_token(explicit=None, secrets_path=f, host="https://forgejo.work.test",
+                          host_explicit=True) == "k"
+
+
+def test_secrets_file_without_host_line_is_unguarded(env_no_token, monkeypatch, tmp_path):
+    f = _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\n")
+    assert discover_token(explicit=None, secrets_path=f, host="https://any.test") == "k"
+
+
+def test_env_token_is_not_tied_to_the_secrets_file_host(env_no_token, monkeypatch, tmp_path):
+    f = _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST=https://git.home.test\n")
+    monkeypatch.setenv("FORGEJO_TOKEN", "env-token")
+    assert discover_token(explicit=None, secrets_path=f, host="https://any.test") == "env-token"
+
+
+def test_build_client_refuses_env_host_that_contradicts_secrets(env_no_token, monkeypatch,
+                                                                tmp_path):
+    # The 2026-11-18 incident, inverted: the env points one way, the file's token the other.
+    from forge.cli._common import build_client
+
+    _secrets(monkeypatch, tmp_path, "FORGEJO_API_KEY=k\nFORGEJO_HOST=https://git.home.test\n")
+    monkeypatch.setenv("FORGEJO_HOST", "https://forgejo.work.test")
+    with pytest.raises(AuthError, match=r"git\.home\.test"):
+        build_client(None, None)
+    assert build_client(None, "https://forgejo.work.test")._host == "https://forgejo.work.test"
+
+
+def test_auth_failure_names_the_host_contacted(mock_transport):
+    client = _client_with_handler(
+        mock_transport,
+        lambda req: httpx.Response(401, json={"message": "user does not exist"}),
+    )
+    with pytest.raises(AuthError, match=r"user does not exist.*https://example\.test"):
+        client.get("/user")
