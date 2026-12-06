@@ -32,9 +32,10 @@ def test_issue_list_passes_type_issues_param(mock_transport, monkeypatch):
     def handler(r):
         captured["params"] = dict(r.url.params)
         forgejo_issue = json.loads((FIXTURES / "forgejo" / "issue.json").read_text())
-        return httpx.Response(200, json=[forgejo_issue])
+        return _paged(r, [forgejo_issue])
     mock_transport.handler = handler
     result = CliRunner().invoke(cli, ["issue", "list", "-R", "samoore/storyteller"])
+    assert len(result.output.strip().splitlines()) == 1
     assert result.exit_code == 0
     assert captured["params"].get("type") == "issues"
     assert "42" in result.output
@@ -327,3 +328,67 @@ def test_label_lookup_follows_pagination(mock_transport, monkeypatch):
     ])
     assert result.exit_code == 0, result.output
     assert captured["body"]["labels"] == [51]
+
+
+# --- #20: paging, --limit, --search, --label ----------------------------------
+
+def _paged(request, items, max_page=30):
+    """Serve `items` like Forgejo: pages of min(limit, max_page) rows, then []."""
+    size = min(int(request.url.params.get("limit", 30)), max_page)
+    page = int(request.url.params.get("page", 1))
+    return httpx.Response(200, json=items[(page - 1) * size: page * size])
+
+
+def _issue(n, labels=()):
+    base = json.loads((FIXTURES / "forgejo" / "issue.json").read_text())
+    return {**base, "number": n, "title": f"issue {n}",
+            "labels": [{"name": name, "color": "fff"} for name in labels]}
+
+
+def test_issue_list_pages_past_the_server_page_size(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_issue(n) for n in range(1, 110)]
+    mock_transport.handler = lambda r: _paged(r, items)
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--limit", "200",
+                                       "--json", "number"])
+    assert result.exit_code == 0, result.output
+    assert [row["number"] for row in json.loads(result.output)] == list(range(1, 110))
+
+
+def test_issue_list_defaults_to_30_like_gh(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_issue(n) for n in range(1, 110)]
+    mock_transport.handler = lambda r: _paged(r, items)
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--json", "number"])
+    assert len(json.loads(result.output)) == 30
+
+
+def test_issue_list_search_passes_q(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    seen = []
+    def handler(r):
+        seen.append(dict(r.url.params))
+        return _paged(r, [_issue(1)])
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--search", "zstd log"])
+    assert result.exit_code == 0, result.output
+    assert seen[0]["q"] == "zstd log"
+    assert seen[0]["type"] == "issues"
+
+
+def test_issue_list_label_requires_every_label(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_issue(1, ["bug"]), _issue(2, ["bug", "ui"]), _issue(3, ["ui"])]
+    mock_transport.handler = lambda r: _paged(r, items)
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--label", "bug",
+                                       "--label", "ui", "--json", "number"])
+    assert json.loads(result.output) == [{"number": 2}]
+
+
+def test_issue_list_limit_counts_rows_after_filtering(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_issue(n, ["bug"] if n % 10 == 0 else []) for n in range(1, 101)]
+    mock_transport.handler = lambda r: _paged(r, items)
+    result = CliRunner().invoke(cli, ["issue", "list", "-R", "o/r", "--label", "bug",
+                                       "--limit", "5", "--json", "number"])
+    assert [row["number"] for row in json.loads(result.output)] == [10, 20, 30, 40, 50]

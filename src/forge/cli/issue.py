@@ -3,7 +3,16 @@ import json as json_module
 
 import click
 
-from forge.cli._common import body_file_option, filter_json, read_body, requested_fields
+from forge.cli._common import (
+    body_file_option,
+    filter_json,
+    has_labels,
+    label_filter_option,
+    limit_option,
+    list_rows,
+    read_body,
+    requested_fields,
+)
 from forge.cli._common import resolve as _resolve
 from forge.client import ForgejoClient
 from forge.errors import UsageError
@@ -20,18 +29,22 @@ def issue():
 @click.option("--state", type=click.Choice(["open", "closed", "all"]), default="open")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated gh-shape fields to emit as JSON")
+@limit_option
+@label_filter_option
+@click.option("-S", "--search", default=None,
+              help="Keyword search (Forgejo's q= match on title and body, not gh's syntax)")
 @click.pass_context
-def issue_list(ctx, repo, state, json_fields):
+def issue_list(ctx, repo, state, json_fields, limit, labels, search):
     """List issues on the resolved repo. Filters out PRs via &type=issues."""
+    params = {"state": state, "type": "issues"}
+    if search:
+        params["q"] = search
     client, spec = _resolve(ctx, repo_override=repo)
     try:
-        raw = client.get(
-            f"/repos/{spec.owner}/{spec.repo}/issues",
-            params={"state": state, "type": "issues"},
-        )
+        rows = list_rows(client, f"/repos/{spec.owner}/{spec.repo}/issues", params,
+                         issue_to_gh, limit=limit, keep=lambda r: has_labels(r, labels))
     finally:
         client.close()
-    rows = [issue_to_gh(p) for p in raw]
     if json_fields:
         click.echo(json_module.dumps(filter_json(rows, json_fields, "issue")))
         return

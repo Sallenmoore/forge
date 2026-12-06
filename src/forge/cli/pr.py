@@ -4,7 +4,15 @@ import os
 
 import click
 
-from forge.cli._common import body_file_option, filter_json, read_body
+from forge.cli._common import (
+    body_file_option,
+    filter_json,
+    has_labels,
+    label_filter_option,
+    limit_option,
+    list_rows,
+    read_body,
+)
 from forge.cli._common import resolve as _resolve
 from forge.errors import UsageError
 from forge.translate import pr_to_gh
@@ -20,16 +28,27 @@ def pr():
 @click.option("--state", type=click.Choice(["open", "closed", "all"]), default="open")
 @click.option("--json", "json_fields", default=None,
               help="Comma-separated gh-shape fields to emit as JSON")
+@limit_option
+@label_filter_option
+@click.option("-B", "--base", default=None, help="Only PRs into this base branch")
+@click.option("-H", "--head", default=None, help="Only PRs from this head branch")
 @click.pass_context
-def pr_list(ctx, repo, state, json_fields):
+def pr_list(ctx, repo, state, json_fields, limit, labels, base, head):
     """List PRs on the resolved repo."""
+    def keep(r):
+        return (has_labels(r, labels)
+                and base in (None, r["baseRefName"])
+                and head in (None, r["headRefName"]))
+
     client, spec = _resolve(ctx, repo_override=repo)
     try:
-        raw = client.get(f"/repos/{spec.owner}/{spec.repo}/pulls",
-                          params={"state": state})
+        # Forgejo's /pulls costs ~page size x offset: 50 rows at offset 200 took
+        # 11 s on storyteller (past the 10 s read timeout), 20 rows at offset 240
+        # took 6 s. Measured on 14.0.5, 2026-12-05.
+        rows = list_rows(client, f"/repos/{spec.owner}/{spec.repo}/pulls",
+                         {"state": state}, pr_to_gh, limit=limit, keep=keep, page_size=20)
     finally:
         client.close()
-    rows = [pr_to_gh(p) for p in raw]
     if json_fields:
         click.echo(json_module.dumps(filter_json(rows, json_fields, "pr")))
         return
