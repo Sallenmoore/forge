@@ -10,8 +10,10 @@ from forge.errors import AuthError
 
 
 def _build_client(token: str | None, host: str | None, debug: bool = False) -> ForgejoClient:
-    resolved_token = discover_token(explicit=token, secrets_path=None)
-    return ForgejoClient(host=resolved_host(host), token=resolved_token, debug=debug)
+    url = resolved_host(host)
+    resolved_token = discover_token(explicit=token, secrets_path=None,
+                                    host=url, host_explicit=host is not None)
+    return ForgejoClient(host=url, token=resolved_token, debug=debug)
 
 
 @click.group()

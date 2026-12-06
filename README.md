@@ -27,7 +27,16 @@ forge issue create -R user/repo --title "..." --body "..." --label bug
 2. `FORGEJO_TOKEN` env var
 3. `FORGEJO_API_KEY` line in `~/.secrets/forgejo.env`
 
-**Instance URL:** `--host <url>` → `FORGEJO_HOST` env → default.
+**Instance URL:** `--host <url>` → `FORGEJO_HOST` env → `FORGEJO_HOST` line in `~/.secrets/forgejo.env` → default.
+
+Put the host next to the token so they always travel together:
+
+```
+FORGEJO_API_KEY=...
+FORGEJO_HOST=https://git.example.com
+```
+
+If the file names a host, forge only sends that file's token to that host. Pointing `FORGEJO_HOST` (env) somewhere else is refused unless you pass `--host` or `--token` explicitly.
 
 **Repo resolution:** `-R owner/repo` → `FORGEJO_DEFAULT_REPO` env → `git remote -v` (origin must point at the configured Forgejo). Same order as gh's `-R` → `GH_REPO` → remote. If you export `FORGEJO_DEFAULT_REPO` in your shell profile, it pins that repo for every checkout.
 

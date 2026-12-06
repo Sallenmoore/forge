@@ -13,7 +13,13 @@ import os
 
 import click
 
-from forge.client import DEFAULT_HOST, ForgejoClient, discover_token
+from forge.client import (
+    DEFAULT_HOST,
+    ForgejoClient,
+    discover_token,
+    normalize_host,
+    read_secrets,
+)
 from forge.errors import UsageError
 from forge.repo import resolve_repo
 from forge.translate import JSON_FIELD_NAMES
@@ -22,22 +28,23 @@ from forge.translate import JSON_FIELD_NAMES
 def resolved_host(host: str | None) -> str:
     """Which Forgejo instance this invocation targets.
 
-    Every caller must agree, so there is exactly one of these. A bare hostname
-    gets https:// (httpx rejects scheme-less URLs, #14); a trailing / is dropped.
+    Every caller must agree, so there is exactly one of these. Precedence:
+    --host > $FORGEJO_HOST > FORGEJO_HOST in the secrets file (#19) > DEFAULT_HOST.
     """
-    url = (host or os.environ.get("FORGEJO_HOST") or DEFAULT_HOST).rstrip("/")
-    scheme, sep, _ = url.partition("://")
-    if not sep:
-        return f"https://{url}"
-    if scheme not in ("http", "https"):
-        raise UsageError(f"host {url!r}: scheme must be http or https, not {scheme}")
-    return url
+    return normalize_host(
+        host
+        or os.environ.get("FORGEJO_HOST")
+        or read_secrets().get("FORGEJO_HOST")
+        or DEFAULT_HOST
+    )
 
 
 def build_client(token: str | None, host: str | None, debug: bool = False) -> ForgejoClient:
+    url = resolved_host(host)
     return ForgejoClient(
-        host=resolved_host(host),
-        token=discover_token(explicit=token, secrets_path=None),
+        host=url,
+        token=discover_token(explicit=token, secrets_path=None,
+                             host=url, host_explicit=host is not None),
         debug=debug,
     )
 
