@@ -159,8 +159,9 @@ def pr_checks(ctx, number, repo):
         status = client.get(f"/repos/{spec.owner}/{spec.repo}/commits/{sha}/status")
     finally:
         client.close()
-    click.echo(f"Combined: {status['state']}")
-    for s in status.get("statuses", []):
+    # A commit with no checks comes back as state "" and statuses null (#29).
+    click.echo(f"Combined: {status.get('state') or 'none (no checks reported)'}")
+    for s in status.get("statuses") or []:
         click.echo(f"  {s.get('context', '?')}: {s.get('status', '?')}")
 
 

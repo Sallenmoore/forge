@@ -673,3 +673,16 @@ def test_jq_on_pr_list(mock_transport, monkeypatch):
     result = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--json", "number",
                                        "--jq", "map(.number) | add"])
     assert result.output == "3\n"
+
+
+def test_pr_checks_with_no_statuses(mock_transport, monkeypatch):
+    # Forgejo sends "statuses": null and state "" for a commit with no checks (#29).
+    _patch_client(monkeypatch, mock_transport)
+    def handler(r):
+        if "/commits/" in r.url.path:
+            return httpx.Response(200, json={"state": "", "statuses": None})
+        return httpx.Response(200, json=_pr(7))
+    mock_transport.handler = handler
+    result = CliRunner().invoke(cli, ["pr", "checks", "7", "-R", "o/r"])
+    assert result.exit_code == 0, result.output
+    assert result.output == "Combined: none (no checks reported)\n"

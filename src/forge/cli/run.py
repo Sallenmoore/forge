@@ -37,7 +37,8 @@ def run_list(ctx, repo, branch, status, workflow, limit, json_fields, jq_expr):
     try:
         raw = client.get(
             f"/repos/{spec.owner}/{spec.repo}/actions/tasks",
-            params={"limit": limit},
+            # Forgejo ignores `limit` here unless `page` is sent too (#28).
+            params={"limit": limit, "page": 1},
         )
     finally:
         client.close()
