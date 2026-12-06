@@ -273,3 +273,19 @@ def test_run_cancel_and_rerun_explain_missing_api(monkeypatch, env_no_token):
         assert result.exit_code == 1, result.output
         assert "no REST API" in result.output
         assert "https://forgejo.example.com/samoore/forge/actions/runs/153" in result.output
+
+
+def test_run_list_sends_page_so_forgejo_honours_limit(monkeypatch, mock_transport):
+    # /actions/tasks ignores `limit` unless `page` is also sent (#28): limit=3
+    # alone returned all 294 tasks on 14.0.5.
+    seen = {}
+    def handler(request):
+        seen.update(request.url.params)
+        return httpx.Response(200, json=SAMPLE)
+    mock_transport.handler = handler
+    _patch_client_with(monkeypatch, mock_transport)
+    monkeypatch.setenv("FORGEJO_TOKEN", "tok")
+
+    result = CliRunner().invoke(cli, ["run", "list", "-R", "o/r", "--limit", "3"])
+    assert result.exit_code == 0, result.output
+    assert seen == {"limit": "3", "page": "1"}
