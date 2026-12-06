@@ -70,8 +70,8 @@ def run_list(ctx, repo, branch, status, workflow, limit, json_fields):
 def run_log(ctx, task_id, repo, container):
     """Dump the on-disk log for a workflow run by its task ID.
 
-    Requires --container or FORGEJO_CONTAINER because Forgejo 11 exposes no
-    log API. Only failed runs retain logs on disk.
+    Requires --container or FORGEJO_CONTAINER because Forgejo exposes no
+    log API. The task ID is the first column of `forge run list`.
     """
     from forge import logs as _logs
     container = container or os.environ.get("FORGEJO_CONTAINER")
