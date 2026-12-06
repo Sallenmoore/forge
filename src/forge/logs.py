@@ -12,6 +12,7 @@ digits (292 → "24"). Verified against a live 14.0.5 instance, 2026-09-30.
 Logs are kept for successful tasks as well as failed ones; a missing file
 usually means the caller passed a run number, not a task id.
 """
+import io
 import subprocess
 
 import zstandard
@@ -56,9 +57,13 @@ def fetch_log(*, container: str | None, owner: str, repo: str, task_id: int,
                 f"column of `forge run list`), not a run number; or it expired"
             )
         raise ServerError(f"docker exec failed: {stderr}")
+    # Forgejo writes long logs as many frames. One-shot decompress() returns
+    # only the first frame, silently (#21), so stream across all of them.
     try:
-        dctx = zstandard.ZstdDecompressor()
-        decompressed = dctx.decompress(proc.stdout, max_output_size=200_000_000)
+        reader = zstandard.ZstdDecompressor().stream_reader(
+            io.BytesIO(proc.stdout), read_across_frames=True
+        )
+        decompressed = reader.read()
     except zstandard.ZstdError as e:
         raise ServerError(f"log decompression failed for run {task_id}: {e}") from e
     return decompressed.decode("utf-8", errors="replace")

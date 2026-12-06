@@ -49,6 +49,40 @@ def test_fetch_log_via_container_decompresses_zstd(monkeypatch):
     assert seen["cmd"][4] == "/data/gitea/actions_log/samoore/forge/78/120.log.zst"
 
 
+def test_fetch_log_reads_every_zstd_frame(monkeypatch):
+    """Forgejo appends long logs as many zstd frames plus a skippable frame (#21).
+
+    One-shot `ZstdDecompressor.decompress` stops after the first frame without
+    raising, which cut real logs at 128 KiB and dropped the failure at the end.
+    """
+    cctx = zstandard.ZstdCompressor()
+    first, last = "first frame line\n", "last frame: the failure\n"
+    skippable = (0x184D2A50).to_bytes(4, "little") + (4).to_bytes(4, "little") + b"meta"
+    compressed = cctx.compress(first.encode()) + skippable + cctx.compress(last.encode())
+
+    class FakeCompleted:
+        returncode = 0
+        stdout = compressed
+        stderr = b""
+
+    monkeypatch.setattr(logs.subprocess, "run",
+                        lambda cmd, capture_output, timeout: FakeCompleted())
+    out = logs.fetch_log(container="forgejo", owner="o", repo="r", task_id=26)
+    assert out == first + last
+
+
+def test_fetch_log_corrupt_data_raises_server_error(monkeypatch):
+    class FakeCompleted:
+        returncode = 0
+        stdout = b"not zstd at all"
+        stderr = b""
+
+    monkeypatch.setattr(logs.subprocess, "run",
+                        lambda cmd, capture_output, timeout: FakeCompleted())
+    with pytest.raises(ServerError, match="decompression failed"):
+        logs.fetch_log(container="forgejo", owner="o", repo="r", task_id=26)
+
+
 def test_fetch_log_missing_file_raises_not_found(monkeypatch):
     class FakeCompleted:
         returncode = 1
