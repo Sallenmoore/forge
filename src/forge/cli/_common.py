@@ -9,6 +9,7 @@ different instances. One definition removes the class of bug.
 Imports only from the library layer (client/repo/errors/translate), preserving the
 dependency direction that keeps that layer extractable.
 """
+import itertools
 import os
 
 import click
@@ -87,6 +88,34 @@ def read_body(body: str | None, body_file, *, required_by: str | None = None) ->
     if body is None and required_by:
         raise UsageError(f"{required_by} requires --body or --body-file")
     return body
+
+
+limit_option = click.option(
+    "-L", "--limit", type=click.IntRange(min=1), default=30, show_default=True,
+    help="Maximum number of items to fetch",
+)
+label_filter_option = click.option(
+    "-l", "--label", "labels", multiple=True,
+    help="Only items with this label (repeatable; all must match)",
+)
+
+
+def list_rows(client, path: str, params: dict, translate, *, limit: int,
+              keep=lambda row: True, page_size: int = 50) -> list[dict]:
+    """Up to `limit` translated rows that pass `keep`, paging only as far as needed.
+
+    Filters run client-side, before the limit, so `--limit 5 --label bug` means
+    five bug rows rather than the bug rows among the first five.
+    """
+    # ponytail: client-side filters page through every row in the worst case;
+    # push them into Forgejo query params if a repo's backlog makes that slow.
+    rows = (translate(raw) for raw in client.paginate(path, params, limit=page_size))
+    return list(itertools.islice(filter(keep, rows), limit))
+
+
+def has_labels(row: dict, labels: tuple[str, ...]) -> bool:
+    names = {lbl["name"] for lbl in row.get("labels", [])}
+    return all(name in names for name in labels)
 
 
 def requested_fields(fields_str: str) -> list[str]:

@@ -24,10 +24,12 @@ def _patch_client(monkeypatch, mock_transport):
 def test_pr_list_default_output_is_tab_separated(mock_transport, monkeypatch):
     _patch_client(monkeypatch, mock_transport)
     forgejo_pr = json.loads((FIXTURES / "forgejo" / "pr.json").read_text())
-    mock_transport.handler = lambda r: httpx.Response(200, json=[forgejo_pr])
+    mock_transport.handler = lambda r: _paged(r, [forgejo_pr])
     result = CliRunner().invoke(cli, ["pr", "list", "-R", "samoore/forge"])
     assert result.exit_code == 0
-    cols = result.output.strip().split("\t")
+    lines = result.output.strip().splitlines()
+    assert len(lines) == 1
+    cols = lines[0].split("\t")
     assert cols[0] == "7"            # number
     assert "Add forge CLI" in cols[1]
     assert "feat/forge" in cols[2]   # head ref
@@ -37,7 +39,7 @@ def test_pr_list_default_output_is_tab_separated(mock_transport, monkeypatch):
 def test_pr_list_json_flag_returns_translated_shape(mock_transport, monkeypatch):
     _patch_client(monkeypatch, mock_transport)
     forgejo_pr = json.loads((FIXTURES / "forgejo" / "pr.json").read_text())
-    mock_transport.handler = lambda r: httpx.Response(200, json=[forgejo_pr])
+    mock_transport.handler = lambda r: _paged(r, [forgejo_pr])
     result = CliRunner().invoke(cli, ["pr", "list", "-R", "samoore/forge",
                                        "--json", "number,title,state"])
     assert result.exit_code == 0
@@ -542,3 +544,46 @@ def test_pr_comment_and_edit_accept_body_file(mock_transport, monkeypatch):
                                      "--body-file", "-"], input="piped")
         assert result.exit_code == 0, result.output
     assert bodies == ["piped", "piped", "piped"]
+
+
+# --- #20: paging, --limit, --label, --base, --head -----------------------------
+
+def _paged(request, items, max_page=30):
+    size = min(int(request.url.params.get("limit", 30)), max_page)
+    page = int(request.url.params.get("page", 1))
+    return httpx.Response(200, json=items[(page - 1) * size: page * size])
+
+
+def _pr(n, base="main", head=None, labels=()):
+    raw = json.loads((FIXTURES / "forgejo" / "pr.json").read_text())
+    return {**raw, "number": n, "base": {**raw["base"], "ref": base},
+            "head": {**raw["head"], "ref": head or f"fix/{n}"},
+            "labels": [{"name": name, "color": "fff"} for name in labels]}
+
+
+def test_pr_list_pages_and_honours_limit(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_pr(n) for n in range(1, 80)]
+    mock_transport.handler = lambda r: _paged(r, items)
+    out = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--limit", "65",
+                                    "--json", "number"]).output
+    assert [row["number"] for row in json.loads(out)] == list(range(1, 66))
+    out = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--json", "number"]).output
+    assert len(json.loads(out)) == 30
+
+
+def test_pr_list_filters_by_base_head_and_label(mock_transport, monkeypatch):
+    _patch_client(monkeypatch, mock_transport)
+    items = [_pr(1, base="test"), _pr(2, base="main", head="release/v1"),
+             _pr(3, base="main", labels=["release"]), _pr(4, base="test", labels=["release"])]
+    mock_transport.handler = lambda r: _paged(r, items)
+
+    def numbers(*args):
+        result = CliRunner().invoke(cli, ["pr", "list", "-R", "o/r", "--json", "number", *args])
+        assert result.exit_code == 0, result.output
+        return [row["number"] for row in json.loads(result.output)]
+
+    assert numbers("--base", "test") == [1, 4]
+    assert numbers("--head", "release/v1") == [2]
+    assert numbers("--label", "release") == [3, 4]
+    assert numbers("--base", "main", "--label", "release") == [3]
